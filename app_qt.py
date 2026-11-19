@@ -35,6 +35,7 @@ from PyQt5.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -321,20 +322,30 @@ class MainWindow(QMainWindow):
         header.addStretch(1)
         root.addLayout(header)
 
-        body = QHBoxLayout()
-        body.setSpacing(28)
-        root.addLayout(body, stretch=1)
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        root.addWidget(self.splitter, stretch=1)
 
-        # 左卡：内嵌官网登录 + 授权
+        # 左卡：内嵌智学北航（登录 → 回放页）+ 授权，占约 3/4，可拖拽调整
         left = QFrame()
         left.setObjectName("card")
-        left.setFixedWidth(660)
         lv = QVBoxLayout(left)
         lv.setContentsMargins(26, 24, 26, 24)
         lv.setSpacing(16)
 
+        addr_row = QHBoxLayout()
+        self.left_address = QLineEdit()
+        self.left_address.setPlaceholderText("粘贴智学北航回放链接后点「打开」（未登录会先跳官方登录页）")
+        self.left_address.returnPressed.connect(self._on_left_open)
+        addr_row.addWidget(self.left_address, stretch=1)
+        open_btn = QPushButton("打开")
+        open_btn.setObjectName("ghost")
+        open_btn.clicked.connect(self._on_left_open)
+        addr_row.addWidget(open_btn)
+        lv.addLayout(addr_row)
+
         toolbar = QHBoxLayout()
-        toolbar.addWidget(self._label("北航官方登录（内嵌官网）", "cardTitle"))
+        toolbar.addWidget(self._label("智学北航（内嵌官网页面，Ctrl+滚轮缩放）", "cardTitle"))
         toolbar.addStretch(1)
         zoom_out = QPushButton("－")
         zoom_out.setObjectName("zoomBtn")
@@ -349,7 +360,7 @@ class MainWindow(QMainWindow):
             min(3.0, self.login_view.zoomFactor() + 0.1)))
         refresh_btn = QPushButton("刷新")
         refresh_btn.setObjectName("ghost")
-        refresh_btn.clicked.connect(lambda: self.login_view.load(QUrl(SSO_URL)))
+        refresh_btn.clicked.connect(self._on_left_open)
         toolbar.addWidget(zoom_out)
         toolbar.addWidget(self.zoom_label)
         toolbar.addWidget(zoom_in)
@@ -357,7 +368,7 @@ class MainWindow(QMainWindow):
         lv.addLayout(toolbar)
 
         self.login_view = LoginView()
-        self.login_view.load(QUrl(SSO_URL))
+        self.login_view.load(QUrl("https://classroom.msa.buaa.edu.cn/"))
         lv.addWidget(self.login_view, stretch=1)
 
         auth_row = QHBoxLayout()
@@ -368,10 +379,10 @@ class MainWindow(QMainWindow):
         self.login_badge = self._label("未登录", "badgeNo")
         auth_row.addWidget(self.login_badge)
         lv.addLayout(auth_row)
-        self.login_status = self._label("⏳ 请在上方官网页面登录北航账号", "statusLabel")
+        self.login_status = self._label("⏳ 打开回放链接后未登录会先跳转官方登录页，登录后自动回到回放页", "statusLabel")
         self.login_status.setWordWrap(True)
         lv.addWidget(self.login_status)
-        body.addWidget(left)
+        self.splitter.addWidget(left)
 
         # 右卡：标签页（内容可滚动，适配大字号）
         right = QFrame()
@@ -387,7 +398,25 @@ class MainWindow(QMainWindow):
         rv.addWidget(self.tabs, stretch=1)
         self._build_tab_pdf()
         self._build_tab_transcript()
-        body.addWidget(right, stretch=1)
+        self.splitter.addWidget(right)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([1060, 320])
+
+        # 右卡：标签页（内容可滚动，适配大字号）
+        right = QFrame()
+        right.setObjectName("card")
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(40)
+        shadow.setOffset(0, 12)
+        shadow.setColor(QColor(23, 43, 99, 38))
+        right.setGraphicsEffect(shadow)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(20, 18, 20, 20)
+        self.tabs = QTabWidget()
+        rv.addWidget(self.tabs, stretch=1)
+        self._build_tab_pdf()
+        self._build_tab_transcript()
 
     @staticmethod
     def _label(text: str, role: str) -> QLabel:
@@ -608,6 +637,12 @@ class MainWindow(QMainWindow):
     def _start_extract(self):
         url = self.url_input.text().strip()
         if not url:
+            # 右侧没填时，自动使用左侧内嵌页面当前打开的回放链接
+            left = self.left_address.text().strip()
+            if "livingroom" in left and "course_id=" in left:
+                url = left
+                self.url_input.setText(left)
+        if not url:
             QMessageBox.information(self, "提示", "请先粘贴回放页链接")
             return
         cookies = self._current_cookies()
@@ -640,6 +675,9 @@ class MainWindow(QMainWindow):
         self.extract_worker.finished_ok.connect(self._on_extract_ok)
         self.extract_worker.failed.connect(self._on_extract_failed)
         self.extract_worker.start()
+        # 左侧内嵌页面同步打开该回放页，方便确认内容与登录状态
+        if "livingroom" in url:
+            self._navigate_left(url)
 
     def _append_log(self, msg: str):
         self.log_view.appendPlainText(msg)
@@ -693,6 +731,22 @@ class MainWindow(QMainWindow):
             d = OUTPUT_ROOT
             d.mkdir(exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
+    # ---- 左侧内嵌页面 -----------------------------------------------------
+
+    def _navigate_left(self, url: str):
+        self.left_address.setText(url)
+        self.login_view.load(QUrl(url))
+
+    def _on_left_open(self):
+        text = self.left_address.text().strip()
+        if not text:
+            return
+        if not text.startswith(("http://", "https://")):
+            text = "https://" + text
+        self._navigate_left(text)
+        if "livingroom" in text and "course_id=" in text:
+            self.url_input.setText(text)
 
     # ---- 转写整理 --------------------------------------------------------
 
@@ -786,6 +840,7 @@ class MainWindow(QMainWindow):
         if not (self.auth_check.isChecked() and self.cookies):
             return
         self.url_input.setText(url)
+        self._navigate_left(url)
         self.tabs.setCurrentIndex(0)
         self.tray.showMessage(
             "BuaaGetPPt · 检测到回放链接", "开始自动提取……", QSystemTrayIcon.Information, 3000
