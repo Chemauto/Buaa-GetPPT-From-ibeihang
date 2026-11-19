@@ -1,7 +1,7 @@
 """BuaaGetPPt 桌面应用（PyQt5）。
 
-- 左侧：内嵌北航官方统一身份认证页面（就是官网本身），登录后可勾选授权，
-  将登录会话交给本软件用于提取；
+- 左侧：内嵌北航官方统一身份认证页面（就是官网本身，支持 Ctrl+滚轮缩放），
+  登录后可勾选授权，将登录会话交给本软件用于提取；
 - 右侧上：粘贴回放链接 → 提取全部 PPT 并合成 PDF（后台无界面执行）；
 - 右侧下：语音转写文字的离线轻量整理（深度润色交给 lecture-summary 技能）；
 - 启动后常驻托盘：复制回放链接自动开始提取，关闭窗口只收进托盘。
@@ -17,13 +17,14 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt5.QtCore import QLockFile, QTimer, QThread, QUrl, pyqtSignal, Qt
-from PyQt5.QtGui import QColor, QDesktopServices, QIcon, QPixmap, QPainter, QFont
+from PyQt5.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
 from PyQt5.QtNetwork import QNetworkCookie
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QFileDialog,
-    QFormLayout,
+    QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -39,7 +40,6 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 from PyQt5.QtWebEngineWidgets import QWebEngineProfile, QWebEngineView
-from PyQt5.QtCore import QUrl as QCoreUrl
 
 from buaa_ppt.extractor import SlideExtractor
 from buaa_ppt.pdfgen import build_pdf
@@ -59,19 +59,148 @@ CLIPBOARD_URL_RE = re.compile(
     r"https?://[^\s\"']*livingroom\?[^\s\"']*course_id=\d+[^\s\"']*", re.IGNORECASE
 )
 
+APP_QSS = """
+QMainWindow { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #f2f6fc, stop:0.55 #e8f0fa, stop:1 #dcebf7); }
+QFrame#card {
+    background: #ffffff;
+    border: 1px solid #e3eaf5;
+    border-radius: 18px;
+}
+QLabel#appTitle { font-size: 26px; font-weight: 800; color: #1c2436; }
+QLabel#appSub { font-size: 13px; color: #7a86a2; }
+QLabel#cardTitle { font-size: 15px; font-weight: 700; color: #1c2436; }
+QLabel#statusLabel { font-size: 13px; color: #6d7a99; }
+QLabel#hint { font-size: 12px; color: #8b95ad; line-height: 150%; }
+QLabel#resultOk { font-size: 13px; color: #1c2436; }
+QLabel#resultErr { font-size: 13px; color: #dc2626; }
+QLabel#badgeOk, QLabel#badgeNo {
+    border-radius: 12px; padding: 7px 16px; font-size: 13px; font-weight: 700;
+}
+QLabel#badgeOk { background: #ecfdf5; color: #16a34a; border: 1px solid #bbf7d0; }
+QLabel#badgeNo { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
+
+QLineEdit {
+    background: #f6f9ff; border: 1.5px solid #e0e8f4; border-radius: 10px;
+    padding: 10px 13px; font-size: 14px; color: #1c2436;
+    selection-background-color: #1a5ce5;
+}
+QLineEdit:focus { border-color: #1a5ce5; background: #ffffff; }
+QLineEdit::placeholder { color: #a6b0c8; }
+
+QPushButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #1a5ce5, stop:1 #0a9bf5);
+    color: #ffffff; border: none; border-radius: 10px;
+    padding: 11px 20px; font-size: 14px; font-weight: 600;
+}
+QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #2b6cf0, stop:1 #19a6ff); }
+QPushButton:pressed { background: #1650c4; }
+QPushButton:disabled { background: #b9c6dd; color: #eef2f9; }
+QPushButton#ghost {
+    background: #ffffff; color: #1a5ce5; border: 1.5px solid #cdd9ee;
+    padding: 8px 16px; font-size: 13px;
+}
+QPushButton#ghost:hover { border-color: #1a5ce5; }
+QPushButton#zoomBtn {
+    background: #eef3fc; color: #1a5ce5; border: 1px solid #d5e0f2;
+    border-radius: 8px; padding: 4px 12px; font-size: 14px; font-weight: 700;
+    min-width: 20px;
+}
+QPushButton#zoomBtn:hover { background: #e0ebfd; }
+
+QCheckBox { font-size: 13px; color: #46536e; spacing: 8px; }
+QCheckBox::indicator {
+    width: 19px; height: 19px; border: 1.5px solid #c2cee6;
+    border-radius: 6px; background: #ffffff;
+}
+QCheckBox::indicator:hover { border-color: #1a5ce5; }
+QCheckBox::indicator:checked {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #1a5ce5, stop:1 #0a9bf5); border-color: #1a5ce5;
+}
+
+QProgressBar {
+    background: #e6edf8; border: none; border-radius: 8px;
+    max-height: 14px; text-align: center; color: transparent; font-size: 10px;
+}
+QProgressBar::chunk {
+    border-radius: 8px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #1a5ce5, stop:1 #0a9bf5);
+}
+
+QTabWidget::pane {
+    border: none; background: transparent; top: -1px;
+}
+QTabBar { background: transparent; }
+QTabBar::tab {
+    background: #e9f0fb; color: #7a86a2;
+    padding: 11px 28px; margin-right: 8px;
+    font-size: 14px; font-weight: 600;
+    border-radius: 12px;
+}
+QTabBar::tab:selected { color: #1a5ce5; background: #ffffff;
+    border: 1px solid #d8e3f5; }
+QTabBar::tab:hover:!selected { color: #46536e; }
+
+QPlainTextEdit#logView {
+    background: #101827; color: #b7c8e4; border: none; border-radius: 12px;
+    padding: 10px 12px; font-family: Consolas, "Courier New";
+    font-size: 11.5px;
+}
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #c3d0e8; border-radius: 5px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #a9bcdf; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #c3d0e8; border-radius: 5px; min-width: 30px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+
+QMenu { background: #ffffff; border: 1px solid #e3eaf5; border-radius: 10px; padding: 6px; }
+QMenu::item { padding: 8px 24px; border-radius: 7px; font-size: 13px; color: #1c2436; }
+QMenu::item:selected { background: #eaf1fd; color: #1a5ce5; }
+"""
+
+APP_VERSION = "1.3.0"
+
 
 def _app_icon() -> QIcon:
     pm = QPixmap(64, 64)
     pm.fill(QColor("transparent"))
     painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing)
     painter.setBrush(QColor("#1a5ce5"))
     painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(0, 0, 64, 64, 14, 14)
+    painter.drawRoundedRect(0, 0, 64, 64, 16, 16)
     painter.setPen(QColor("white"))
     painter.setFont(QFont("Microsoft YaHei", 30, QFont.Bold))
     painter.drawText(pm.rect(), Qt.AlignCenter, "B")
     painter.end()
     return QIcon(pm)
+
+
+class LoginView(QWebEngineView):
+    """支持 Ctrl+滚轮缩放的内嵌官网视图。"""
+
+    zoom_changed = pyqtSignal(float)
+
+    def __init__(self):
+        super().__init__()
+        self.setZoomFactor(0.85)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            delta = event.angleDelta().y()
+            factor = self.zoomFactor() + (0.1 if delta > 0 else -0.1)
+            self.setZoomFactor(max(0.4, min(2.5, factor)))
+            self.zoom_changed.emit(self.zoomFactor())
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class ExtractWorker(QThread):
@@ -144,13 +273,16 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("BuaaGetPPt · 回放PPT提取")
         self.setWindowIcon(_app_icon())
-        self.resize(1180, 780)
+        self.resize(1680, 980)
+        self.setMinimumSize(1360, 840)
 
         self.cookies: dict[tuple, dict] = {}
         self.logged_in = False
         self.last_clip_url = ""
         self.extract_worker: ExtractWorker | None = None
         self.polish_worker: PolishWorker | None = None
+        self._pdf_path: Path | None = None
+        self._out_dir: Path | None = None
 
         self._build_ui()
         self._build_tray()
@@ -160,41 +292,104 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self):
         central = QWidget()
-        root = QHBoxLayout(central)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(14)
         self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(24, 18, 24, 14)
+        root.setSpacing(14)
 
-        # 左：内嵌官网登录 + 授权
-        left = QVBoxLayout()
-        left.addWidget(QLabel("🔒 北航官方登录页（内嵌官网，直接登录）"))
-        self.login_view = QWebEngineView()
+        header = QHBoxLayout()
+        icon_label = QLabel()
+        icon_label.setPixmap(_app_icon().pixmap(44, 44))
+        header.addWidget(icon_label)
+        title_box = QVBoxLayout()
+        title_box.addWidget(self._label("BuaaGetPPt", "appTitle"))
+        title_box.addWidget(self._label("智学北航课堂回放 · PPT 高清提取 与 讲稿整理", "appSub"))
+        header.addLayout(title_box)
+        header.addStretch(1)
+        root.addLayout(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        root.addLayout(body, stretch=1)
+
+        # 左卡：内嵌官网登录 + 授权（占比更大）
+        left = QFrame()
+        left.setObjectName("card")
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(18, 14, 18, 14)
+        lv.setSpacing(10)
+
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self._label("北航官方登录（内嵌官网）", "cardTitle"))
+        toolbar.addStretch(1)
+        zoom_out = QPushButton("－")
+        zoom_out.setObjectName("zoomBtn")
+        zoom_out.setFixedWidth(38)
+        zoom_out.clicked.connect(lambda: self.login_view.setZoomFactor(
+            max(0.4, self.login_view.zoomFactor() - 0.1)))
+        self.zoom_label = self._label("85%", "statusLabel")
+        self.zoom_label.setMinimumWidth(42)
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        zoom_in = QPushButton("＋")
+        zoom_in.setObjectName("zoomBtn")
+        zoom_in.setFixedWidth(38)
+        zoom_in.clicked.connect(lambda: self.login_view.setZoomFactor(
+            min(2.5, self.login_view.zoomFactor() + 0.1)))
+        refresh_btn = QPushButton("刷新")
+        refresh_btn.setObjectName("ghost")
+        refresh_btn.clicked.connect(lambda: self.login_view.load(QUrl(SSO_URL)))
+        toolbar.addWidget(zoom_out)
+        toolbar.addWidget(self.zoom_label)
+        toolbar.addWidget(zoom_in)
+        toolbar.addWidget(refresh_btn)
+        lv.addLayout(toolbar)
+
+        self.login_view = LoginView()
         self.login_view.load(QUrl(SSO_URL))
-        self.login_view.setMinimumSize(400, 480)
-        left.addWidget(self.login_view, stretch=1)
+        self.login_view.zoom_changed.connect(
+            lambda z: self.zoom_label.setText(f"{int(z * 100)}%"))
+        lv.addWidget(self.login_view, stretch=1)
 
-        self.auth_check = QCheckBox("授权本软件使用登录会话进行提取（勾选即同意）")
+        auth_row = QHBoxLayout()
+        self.auth_check = QCheckBox("授权本软件使用登录会话进行提取")
         self.auth_check.setEnabled(False)
         self.auth_check.toggled.connect(self._on_auth_toggled)
-        left.addWidget(self.auth_check)
-        self.login_status = QLabel("⏳ 请在上方官网页面登录北航账号")
-        left.addWidget(self.login_status)
+        auth_row.addWidget(self.auth_check, stretch=1)
+        self.login_badge = self._label("未登录", "badgeNo")
+        auth_row.addWidget(self.login_badge)
+        lv.addLayout(auth_row)
+        body.addWidget(left, stretch=3)
 
-        login_wrap = QWidget()
-        login_wrap.setLayout(left)
-        login_wrap.setFixedWidth(430)
-        root.addWidget(login_wrap)
-
-        # 右：两个标签页
+        # 右卡：标签页
+        right = QFrame()
+        right.setObjectName("card")
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(16, 10, 16, 14)
         self.tabs = QTabWidget()
-        root.addWidget(self.tabs, stretch=1)
+        rv.addWidget(self.tabs, stretch=1)
         self._build_tab_pdf()
         self._build_tab_transcript()
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(36)
+        shadow.setOffset(0, 10)
+        shadow.setColor(QColor(23, 43, 99, 42))
+        right.setGraphicsEffect(shadow)
+        body.addWidget(right, stretch=2)
+
+    @staticmethod
+    def _label(text: str, role: str) -> QLabel:
+        lab = QLabel(text)
+        lab.setObjectName(role)
+        if role == "hint":
+            lab.setWordWrap(True)
+        return lab
 
     def _build_tab_pdf(self):
         tab = QWidget()
         v = QVBoxLayout(tab)
-        v.addWidget(QLabel("回放页地址（智学北航回放页链接）"))
+        v.setContentsMargins(4, 10, 4, 4)
+        v.setSpacing(10)
+        v.addWidget(self._label("回放页地址（智学北航回放页链接，从浏览器地址栏整段复制）", "statusLabel"))
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText(
             "https://classroom.msa.buaa.edu.cn/livingroom?course_id=...&sub_id=...&tenant_code=21"
@@ -202,7 +397,7 @@ class MainWindow(QMainWindow):
         v.addWidget(self.url_input)
 
         opts = QHBoxLayout()
-        self.hd_check = QCheckBox("高清增强（裁黑边+锐化放大）")
+        self.hd_check = QCheckBox("高清增强（裁黑边 + 锐化放大）")
         self.hd_check.setChecked(True)
         self.dedupe_check = QCheckBox("合并重复页面")
         self.dedupe_check.setChecked(True)
@@ -212,30 +407,37 @@ class MainWindow(QMainWindow):
         v.addLayout(opts)
 
         self.start_btn = QPushButton("开始提取")
-        self.start_btn.setMinimumHeight(38)
+        self.start_btn.setMinimumHeight(44)
         self.start_btn.clicked.connect(self._start_extract)
         v.addWidget(self.start_btn)
 
-        self.stage_label = QLabel("")
+        self.stage_label = self._label("", "statusLabel")
         v.addWidget(self.stage_label)
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
         v.addWidget(self.progress_bar)
         self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(160)
+        self.log_view.setMaximumHeight(180)
         self.log_view.setVisible(False)
         v.addWidget(self.log_view)
 
         v.addStretch(1)
-        self.result_label = QLabel("")
+        self.result_label = self._label("", "resultOk")
         self.result_label.setWordWrap(True)
+        self.result_label_err = self._label("", "resultErr")
+        self.result_label_err.setWordWrap(True)
+        self.result_label_err.hide()
         v.addWidget(self.result_label)
+        v.addWidget(self.result_label_err)
         btns = QHBoxLayout()
         self.open_pdf_btn = QPushButton("打开 PDF")
+        self.open_pdf_btn.setObjectName("ghost")
         self.open_pdf_btn.setVisible(False)
         self.open_pdf_btn.clicked.connect(self._open_pdf)
         self.open_dir_btn = QPushButton("打开输出文件夹")
+        self.open_dir_btn.setObjectName("ghost")
         self.open_dir_btn.setVisible(False)
         self.open_dir_btn.clicked.connect(self._open_out_dir)
         btns.addWidget(self.open_pdf_btn)
@@ -243,44 +445,53 @@ class MainWindow(QMainWindow):
         btns.addStretch(1)
         v.addLayout(btns)
 
-        self.tabs.addTab(tab, "📸 提取 PDF")
+        self.tabs.addTab(tab, "📸  提取 PDF")
 
     def _build_tab_transcript(self):
         tab = QWidget()
         v = QVBoxLayout(tab)
-        note = QLabel(
+        v.setContentsMargins(4, 10, 4, 4)
+        v.setSpacing(10)
+        note = self._label(
             "语音转写整理分两步：\n\n"
-            "① 离线轻整理（本软件，无需联网）：合并重复、按讲解间隔分段、标注时间范围，\n"
-            "    生成 讲稿_本地整理.md——适合快速浏览；\n\n"
-            "② 深度润色与总结（ZCode lecture-summary 技能）：修正识别错误、润色成顺畅讲稿、\n"
-            "    提炼要点与术语表——需要更好效果时使用。"
+            "①  离线轻整理（本软件一键完成，无需联网）：合并重复发言、按讲解间隔自动分段、\n"
+            "     标注每段时间范围、补齐标点 —— 生成可快速浏览的 讲稿_本地整理.md；\n\n"
+            "②  深度润色与总结（ZCode lecture-summary 技能，LLM）：修正语音识别错误、\n"
+            "     按主题重排成顺畅讲稿、提炼核心要点与术语表 —— 需要更好效果时使用。",
+            "statusLabel",
         )
         note.setWordWrap(True)
         v.addWidget(note)
-        v.addSpacing(10)
+        v.addSpacing(8)
 
+        v.addWidget(self._label("转写文件（提取输出目录里的 transcript.md）", "statusLabel"))
+        path_row = QHBoxLayout()
         self.transcript_path_edit = QLineEdit()
         self.transcript_path_edit.setReadOnly(True)
-        self.transcript_path_edit.setPlaceholderText("选择提取输出目录里的 transcript.md")
-        v.addWidget(self.transcript_path_edit)
-        pick = QPushButton("选择 transcript.md 文件")
+        self.transcript_path_edit.setPlaceholderText("尚未选择——可点击右侧按钮定位最近一次提取的文件")
+        path_row.addWidget(self.transcript_path_edit, stretch=1)
+        pick = QPushButton("浏览…")
+        pick.setObjectName("ghost")
         pick.clicked.connect(self._pick_transcript)
-        v.addWidget(pick)
+        path_row.addWidget(pick)
+        v.addLayout(path_row)
+
         self.polish_btn = QPushButton("离线整理排版")
-        self.polish_btn.setMinimumHeight(34)
-        self.polish_btn.clicked.connect(self._start_polish)
+        self.polish_btn.setMinimumHeight(42)
         self.polish_btn.setEnabled(False)
+        self.polish_btn.clicked.connect(self._start_polish)
         v.addWidget(self.polish_btn)
-        self.polish_status = QLabel("")
+        self.polish_status = self._label("", "statusLabel")
         self.polish_status.setWordWrap(True)
         v.addWidget(self.polish_status)
+
+        latest = QPushButton("定位最近一次提取的转写文件")
+        latest.setObjectName("ghost")
+        latest.clicked.connect(self._pick_latest_transcript)
+        v.addWidget(latest)
         v.addStretch(1)
 
-        pick_latest = QPushButton("定位最近一次提取的转写文件")
-        pick_latest.clicked.connect(self._pick_latest_transcript)
-        v.addWidget(pick_latest)
-
-        self.tabs.addTab(tab, "📝 转写整理")
+        self.tabs.addTab(tab, "📝  转写整理")
 
     def _build_tray(self):
         self.tray = QSystemTrayIcon(_app_icon(), self)
@@ -305,6 +516,8 @@ class MainWindow(QMainWindow):
         store.cookieAdded.connect(self._on_cookie_added)
         store.loadAllCookies()
         self.login_view.urlChanged.connect(self._on_login_url_changed)
+        self.login_view.zoom_changed.connect(
+            lambda z: self.zoom_label.setText(f"{int(z * 100)}%"))
 
     def _on_cookie_added(self, cookie: QNetworkCookie):
         name = bytes(cookie.name()).decode("utf-8", "replace")
@@ -339,6 +552,10 @@ class MainWindow(QMainWindow):
                 self.auth_check.setChecked(False)
                 return
             self._save_cookies()
+            self.login_badge.setObjectName("badgeOk")
+            self.login_badge.setText("已授权")
+            self.login_badge.style().unpolish(self.login_badge)
+            self.login_badge.style().polish(self.login_badge)
             self.login_status.setText("✅ 已授权：软件将使用该登录会话进行提取")
 
     def _save_cookies(self):
@@ -360,7 +577,12 @@ class MainWindow(QMainWindow):
         if "sso.buaa.edu.cn" not in u and "buaa.edu.cn" in u:
             if not self.logged_in:
                 self.logged_in = True
-                self.login_status.setText("✅ 检测到官网登录会话")
+                self.login_badge.setObjectName("badgeOk")
+                self.login_badge.setText("已登录")
+                self.login_badge.style().unpolish(self.login_badge)
+                self.login_badge.style().polish(self.login_badge)
+                self.auth_check.setEnabled(True)
+                self.login_status.setText("✅ 检测到官网登录会话，勾选下方授权即可提取")
             if self.auth_check.isChecked():
                 QTimer.singleShot(300, self._save_cookies)
 
@@ -394,9 +616,12 @@ class MainWindow(QMainWindow):
         self.log_view.setVisible(True)
         self.log_view.clear()
         self.result_label.setText("")
+        self.result_label_err.setText("")
         self.open_pdf_btn.setVisible(False)
         self.open_dir_btn.setVisible(False)
-        self.extract_worker = ExtractWorker(url, self.hd_check.isChecked(), self.dedupe_check.isChecked(), cookies)
+        self.extract_worker = ExtractWorker(
+            url, self.hd_check.isChecked(), self.dedupe_check.isChecked(), cookies
+        )
         self.extract_worker.stage.connect(self.stage_label.setText)
         self.extract_worker.logline.connect(self._append_log)
         self.extract_worker.progress.connect(self._on_progress)
@@ -422,6 +647,8 @@ class MainWindow(QMainWindow):
         self.result_label.setText(
             f"✅ 提取完成：《{title}》\n{pdf_name}（{size_mb:.1f} MB）\n保存位置：{out_dir}"
         )
+        self.result_label.show()
+        self.result_label_err.hide()
         self._out_dir = Path(out_dir)
         self._pdf_path = Path(out_dir) / pdf_name
         self.open_pdf_btn.setVisible(True)
@@ -436,14 +663,17 @@ class MainWindow(QMainWindow):
         self.start_btn.setText("开始提取")
         self.progress_bar.setVisible(False)
         self.stage_label.setText("提取失败")
-        self.result_label.setText("❌ " + msg)
+        self.result_label.setText("")
+        self.result_label_err.setText("❌ " + msg)
+        self.result_label_err.show()
         if "登录已过期" in msg or "登录会话" in msg:
             self.login_status.setText("⚠ 登录已过期，请在左侧官网页面重新登录")
             self.login_view.load(QUrl(SSO_URL))
         self.tray.showMessage("BuaaGetPPt · 提取失败", msg, QSystemTrayIcon.Warning, 5000)
 
     def _open_pdf(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._pdf_path)))
+        if self._pdf_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._pdf_path)))
 
     def _open_out_dir(self):
         d = getattr(self, "_out_dir", OUTPUT_ROOT)
@@ -528,8 +758,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def _connect_clipboard(self):
-        clipboard = QApplication.clipboard()
-        clipboard.dataChanged.connect(self._on_clipboard_changed)
+        QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
     def _on_clipboard_changed(self):
         text = QApplication.clipboard().text() or ""
@@ -556,8 +785,9 @@ def main():
     # 必须在创建 QApplication 前设置（QtWebEngine 要求共享 OpenGL 上下文）
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
-    app.setAttribute(Qt.AA_ShareOpenGLContexts)
     app.setApplicationName("BuaaGetPPt")
+    app.setFont(QFont("Microsoft YaHei UI", 10))
+    app.setStyleSheet(APP_QSS)
     app.setQuitOnLastWindowClosed(False)
 
     lock = QLockFile(str(Path(os.environ.get("TEMP", ".")) / "BuaaGetPPt.lock"))
@@ -567,7 +797,7 @@ def main():
 
     win = MainWindow()
     win._connect_login()
-    win.show()
+    win.showMaximized()
 
     sys.exit(app.exec_())
 
