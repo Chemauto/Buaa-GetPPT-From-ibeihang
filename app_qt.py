@@ -196,7 +196,7 @@ class LoginView(QWebEngineView):
 
     def __init__(self):
         super().__init__()
-        self.setZoomFactor(1.2)
+        self.setZoomFactor(1.0)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
@@ -351,7 +351,7 @@ class MainWindow(QMainWindow):
         zoom_out.setObjectName("zoomBtn")
         zoom_out.clicked.connect(lambda: self.login_view.setZoomFactor(
             max(0.6, self.login_view.zoomFactor() - 0.1)))
-        self.zoom_label = self._label("120%", "statusLabel")
+        self.zoom_label = self._label("100%", "statusLabel")
         self.zoom_label.setMinimumWidth(90)
         self.zoom_label.setAlignment(Qt.AlignCenter)
         zoom_in = QPushButton("＋")
@@ -361,10 +361,14 @@ class MainWindow(QMainWindow):
         refresh_btn = QPushButton("刷新")
         refresh_btn.setObjectName("ghost")
         refresh_btn.clicked.connect(self._on_left_open)
+        release_btn = QPushButton("完成登录，释放资源")
+        release_btn.setObjectName("ghost")
+        release_btn.clicked.connect(self._release_login_page)
         toolbar.addWidget(zoom_out)
         toolbar.addWidget(self.zoom_label)
         toolbar.addWidget(zoom_in)
         toolbar.addWidget(refresh_btn)
+        toolbar.addWidget(release_btn)
         lv.addLayout(toolbar)
 
         self.login_view = LoginView()
@@ -675,9 +679,6 @@ class MainWindow(QMainWindow):
         self.extract_worker.finished_ok.connect(self._on_extract_ok)
         self.extract_worker.failed.connect(self._on_extract_failed)
         self.extract_worker.start()
-        # 左侧内嵌页面同步打开该回放页，方便确认内容与登录状态
-        if "livingroom" in url:
-            self._navigate_left(url)
 
     def _append_log(self, msg: str):
         self.log_view.appendPlainText(msg)
@@ -747,6 +748,11 @@ class MainWindow(QMainWindow):
         self._navigate_left(text)
         if "livingroom" in text and "course_id=" in text:
             self.url_input.setText(text)
+
+    def _release_login_page(self):
+        """登录并授权完成后，把内嵌页面切到空白以释放回放页的视频/渲染负载。"""
+        self.login_view.load(QUrl("about:blank"))
+        self.login_status.setText("登录会话已保存，页面资源已释放；提取全程后台执行，不受页面负载影响")
 
     # ---- 转写整理 --------------------------------------------------------
 
@@ -852,6 +858,12 @@ def main():
     # 必须在创建 QApplication 前设置（QtWebEngine 要求共享 OpenGL 上下文）
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
+    # 阻止内嵌官网页面自动播放视频：登录授权不需要视频，可显著降低 CPU/网络负载
+    from PyQt5.QtWebEngineWidgets import QWebEngineSettings
+
+    QWebEngineSettings.globalSettings().setAttribute(
+        QWebEngineSettings.PlaybackRequiresUserGesture, True
+    )
     app.setApplicationName("BuaaGetPPt")
     font = QFont("Microsoft YaHei UI")
     font.setPixelSize(BASE_FONT_PX)
