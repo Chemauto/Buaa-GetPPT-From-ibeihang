@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
 SSO_HOST_KEYWORD = "sso.buaa.edu.cn"
+SSO_LOGIN_URL = "https://sso.buaa.edu.cn/login"
 API_PATH = "/pptnote/v1/schedule/search-ppt"
 API_ORIGIN = "https://classroom.msa.buaa.edu.cn"
 
@@ -129,23 +130,26 @@ class SlideExtractor:
         self,
         profile_dir: Path,
         headless: bool = False,
+        cookies: list[dict] | None = None,
         log: Callable[[str], None] = print,
     ):
         self.profile_dir = profile_dir
         self.headless = headless
+        self.cookies = cookies or []
         self.log = log
 
     # ---- 浏览器生命周期 -------------------------------------------------
 
-    def _launch(self, p):
+    def _launch(self, p, headless: bool | None = None):
         """优先使用本机已安装的 Chrome / Edge，避免额外下载 Chromium。"""
+        hl = self.headless if headless is None else headless
         errors = []
         for channel in ("chrome", "msedge"):
             try:
                 return p.chromium.launch_persistent_context(
                     str(self.profile_dir),
                     channel=channel,
-                    headless=self.headless,
+                    headless=hl,
                     viewport={"width": 1600, "height": 1000},
                     args=["--disable-blink-features=AutomationControlled"],
                 )
@@ -154,7 +158,7 @@ class SlideExtractor:
         try:
             return p.chromium.launch_persistent_context(
                 str(self.profile_dir),
-                headless=self.headless,
+                headless=hl,
                 viewport={"width": 1600, "height": 1000},
             )
         except Exception as exc:  # noqa: BLE001
@@ -163,7 +167,7 @@ class SlideExtractor:
             self._install_chromium()
             return p.chromium.launch_persistent_context(
                 str(self.profile_dir),
-                headless=self.headless,
+                headless=hl,
                 viewport={"width": 1600, "height": 1000},
             )
         except Exception as exc:  # noqa: BLE001
@@ -189,11 +193,35 @@ class SlideExtractor:
         self.log("本机未检测到 Chrome / Edge，正在自动下载 Chromium 内核（约 150MB，视网速需几分钟）……")
         subprocess.run([str(node), str(cli), "install", "chromium"], check=True)
 
+    # ---- 登录会话 -------------------------------------------------------
+
+    def check_login(self) -> bool:
+        """注入已授权的会话 Cookie 后访问平台，检测会话是否仍然有效。"""
+        with sync_playwright() as p:
+            ctx = self._launch(p)
+            try:
+                if self.cookies:
+                    ctx.add_cookies(self.cookies)
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto("https://classroom.msa.buaa.edu.cn/", wait_until="domcontentloaded")
+                time.sleep(2)
+                deadline = time.time() + 12
+                while time.time() < deadline:
+                    if "sso.buaa.edu.cn" not in page.url:
+                        return True
+                    time.sleep(1)
+                return "sso.buaa.edu.cn" not in page.url
+            finally:
+                ctx.close()
+
     def _open_with_login(self, page, url: str, timeout_s: int):
         page.goto(url, wait_until="domcontentloaded")
         time.sleep(3)
         if SSO_HOST_KEYWORD not in page.url:
             return
+        if self.headless:
+            # 无头模式下无法人工登录，交由应用界面引导用户重新登录
+            raise RuntimeError("登录已过期，请在左侧重新登录北航账号后再提取。")
         self.log("检测到需要登录北航账号。请在打开的浏览器窗口中完成登录（支持扫码）……")
         deadline = time.time() + timeout_s
         while time.time() < deadline:
@@ -524,6 +552,12 @@ class SlideExtractor:
 
         with sync_playwright() as p:
             ctx = self._launch(p)
+            if self.cookies:
+                # 注入应用内官网登录授权的会话 Cookie
+                try:
+                    ctx.add_cookies(self.cookies)
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"会话 Cookie 注入失败：{exc}")
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             captured = self._attach_api_listener(page)
             try:

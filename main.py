@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--out", default=None, help="输出目录（默认 output/<时间戳>）")
     parser.add_argument("--keep-duplicates", action="store_true", help="不去除重复的幻灯片")
     parser.add_argument("--no-hd", action="store_true", help="关闭高清增强（默认开启：裁掉黑边并放大锐化）")
+    parser.add_argument("--cookies", default=None, help="会话 Cookie JSON 文件（由桌面软件登录授权后生成 session_cookies.json）")
     parser.add_argument("--headless", action="store_true", help="无头模式运行浏览器（首次登录时不要使用）")
     parser.add_argument("--login-timeout", type=int, default=600, help="等待登录的最长时间（秒）")
     args = parser.parse_args()
@@ -34,9 +35,16 @@ def main() -> int:
     out_dir = Path(args.out) if args.out else PROJECT_DIR / "output" / datetime.now().strftime("%Y%m%d_%H%M%S")
     print(f"输出目录：{out_dir}")
 
+    cookies = None
+    if args.cookies and Path(args.cookies).exists():
+        import json
+
+        cookies = json.loads(Path(args.cookies).read_text(encoding="utf-8"))
+
     extractor = SlideExtractor(
         profile_dir=PROJECT_DIR / ".browser_profile",
         headless=args.headless,
+        cookies=cookies,
     )
     try:
         slides, title, out_dir = extractor.extract(

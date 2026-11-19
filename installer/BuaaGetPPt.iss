@@ -2,7 +2,7 @@
 ; 编译：ISCC.exe installer\BuaaGetPPt.iss  （需先完成 PyInstaller 构建 dist\BuaaGetPPt.exe）
 
 #define MyAppName "BuaaGetPPt"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppExeName "BuaaGetPPt.exe"
 
 [Setup]
