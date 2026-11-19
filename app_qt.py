@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -59,30 +60,34 @@ CLIPBOARD_URL_RE = re.compile(
     r"https?://[^\s\"']*livingroom\?[^\s\"']*course_id=\d+[^\s\"']*", re.IGNORECASE
 )
 
+# 大字号 UI：基准字号 30px，其余尺寸同步放大
+BASE_FONT_PX = 30
+
 APP_QSS = """
 QMainWindow { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 #f2f6fc, stop:0.55 #e8f0fa, stop:1 #dcebf7); }
 QFrame#card {
     background: #ffffff;
-    border: 1px solid #e3eaf5;
-    border-radius: 18px;
+    border: 2px solid #e3eaf5;
+    border-radius: 36px;
 }
-QLabel#appTitle { font-size: 26px; font-weight: 800; color: #1c2436; }
-QLabel#appSub { font-size: 13px; color: #7a86a2; }
-QLabel#cardTitle { font-size: 15px; font-weight: 700; color: #1c2436; }
-QLabel#statusLabel { font-size: 13px; color: #6d7a99; }
-QLabel#hint { font-size: 12px; color: #8b95ad; line-height: 150%; }
-QLabel#resultOk { font-size: 13px; color: #1c2436; }
-QLabel#resultErr { font-size: 13px; color: #dc2626; }
+QLabel#appTitle { font-size: 66px; font-weight: 800; color: #1c2436; }
+QLabel#appSub { font-size: 33px; color: #7a86a2; }
+QLabel#cardTitle { font-size: 42px; font-weight: 700; color: #1c2436; }
+QLabel#statusLabel { font-size: 33px; color: #6d7a99; }
+QLabel#hint { font-size: 33px; color: #8b95ad; line-height: 150%; }
+QLabel#resultOk { font-size: 33px; color: #1c2436; }
+QLabel#resultErr { font-size: 33px; color: #dc2626; }
 QLabel#badgeOk, QLabel#badgeNo {
-    border-radius: 12px; padding: 7px 16px; font-size: 13px; font-weight: 700;
+    border-radius: 30px; padding: 15px 40px;
+    font-size: 33px; font-weight: 700;
 }
-QLabel#badgeOk { background: #ecfdf5; color: #16a34a; border: 1px solid #bbf7d0; }
-QLabel#badgeNo { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
+QLabel#badgeOk { background: #ecfdf5; color: #16a34a; border: 3px solid #bbf7d0; }
+QLabel#badgeNo { background: #fef2f2; color: #dc2626; border: 3px solid #fecaca; }
 
 QLineEdit {
-    background: #f6f9ff; border: 1.5px solid #e0e8f4; border-radius: 10px;
-    padding: 10px 13px; font-size: 14px; color: #1c2436;
+    background: #f6f9ff; border: 3px solid #e0e8f4; border-radius: 24px;
+    padding: 24px 30px; font-size: 38px; color: #1c2436;
     selection-background-color: #1a5ce5;
 }
 QLineEdit:focus { border-color: #1a5ce5; background: #ffffff; }
@@ -91,29 +96,29 @@ QLineEdit::placeholder { color: #a6b0c8; }
 QPushButton {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 #1a5ce5, stop:1 #0a9bf5);
-    color: #ffffff; border: none; border-radius: 10px;
-    padding: 11px 20px; font-size: 14px; font-weight: 600;
+    color: #ffffff; border: none; border-radius: 24px;
+    padding: 22px 40px; font-size: 38px; font-weight: 600;
 }
 QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
     stop:0 #2b6cf0, stop:1 #19a6ff); }
 QPushButton:pressed { background: #1650c4; }
 QPushButton:disabled { background: #b9c6dd; color: #eef2f9; }
 QPushButton#ghost {
-    background: #ffffff; color: #1a5ce5; border: 1.5px solid #cdd9ee;
-    padding: 8px 16px; font-size: 13px;
+    background: #ffffff; color: #1a5ce5; border: 3px solid #cdd9ee;
+    padding: 18px 34px; font-size: 33px;
 }
 QPushButton#ghost:hover { border-color: #1a5ce5; }
 QPushButton#zoomBtn {
-    background: #eef3fc; color: #1a5ce5; border: 1px solid #d5e0f2;
-    border-radius: 8px; padding: 4px 12px; font-size: 14px; font-weight: 700;
-    min-width: 20px;
+    background: #eef3fc; color: #1a5ce5; border: 3px solid #d5e0f2;
+    border-radius: 18px; padding: 10px 28px;
+    font-size: 36px; font-weight: 700; min-width: 60px;
 }
 QPushButton#zoomBtn:hover { background: #e0ebfd; }
 
-QCheckBox { font-size: 13px; color: #46536e; spacing: 8px; }
+QCheckBox { font-size: 33px; color: #46536e; spacing: 18px; }
 QCheckBox::indicator {
-    width: 19px; height: 19px; border: 1.5px solid #c2cee6;
-    border-radius: 6px; background: #ffffff;
+    width: 46px; height: 46px; border: 3px solid #c2cee6;
+    border-radius: 14px; background: #ffffff;
 }
 QCheckBox::indicator:hover { border-color: #1a5ce5; }
 QCheckBox::indicator:checked {
@@ -122,11 +127,11 @@ QCheckBox::indicator:checked {
 }
 
 QProgressBar {
-    background: #e6edf8; border: none; border-radius: 8px;
-    max-height: 14px; text-align: center; color: transparent; font-size: 10px;
+    background: #e6edf8; border: none; border-radius: 20px;
+    max-height: 40px; text-align: center; color: transparent; font-size: 24px;
 }
 QProgressBar::chunk {
-    border-radius: 8px;
+    border-radius: 20px;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 #1a5ce5, stop:1 #0a9bf5);
 }
@@ -137,31 +142,31 @@ QTabWidget::pane {
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: #e9f0fb; color: #7a86a2;
-    padding: 11px 28px; margin-right: 8px;
-    font-size: 14px; font-weight: 600;
-    border-radius: 12px;
+    padding: 20px 44px; margin-right: 14px;
+    font-size: 33px; font-weight: 600;
+    border-radius: 24px;
 }
 QTabBar::tab:selected { color: #1a5ce5; background: #ffffff;
-    border: 1px solid #d8e3f5; }
+    border: 2px solid #d8e3f5; }
 QTabBar::tab:hover:!selected { color: #46536e; }
 
 QPlainTextEdit#logView {
-    background: #101827; color: #b7c8e4; border: none; border-radius: 12px;
-    padding: 10px 12px; font-family: Consolas, "Courier New";
-    font-size: 11.5px;
+    background: #101827; color: #b7c8e4; border: none; border-radius: 24px;
+    padding: 18px 24px; font-family: Consolas, "Courier New";
+    font-size: 28px;
 }
 
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: #c3d0e8; border-radius: 5px; min-height: 30px; }
+QScrollBar:vertical { background: transparent; width: 22px; margin: 4px; }
+QScrollBar::handle:vertical { background: #c3d0e8; border-radius: 10px; min-height: 60px; }
 QScrollBar::handle:vertical:hover { background: #a9bcdf; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #c3d0e8; border-radius: 5px; min-width: 30px; }
+QScrollBar:horizontal { background: transparent; height: 22px; margin: 4px; }
+QScrollBar::handle:horizontal { background: #c3d0e8; border-radius: 10px; min-width: 60px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 
-QMenu { background: #ffffff; border: 1px solid #e3eaf5; border-radius: 10px; padding: 6px; }
-QMenu::item { padding: 8px 24px; border-radius: 7px; font-size: 13px; color: #1c2436; }
+QMenu { background: #ffffff; border: 3px solid #e3eaf5; border-radius: 20px; padding: 12px; }
+QMenu::item { padding: 16px 50px; border-radius: 14px; font-size: 30px; color: #1c2436; }
 QMenu::item:selected { background: #eaf1fd; color: #1a5ce5; }
 """
 
@@ -169,15 +174,15 @@ APP_VERSION = "1.3.0"
 
 
 def _app_icon() -> QIcon:
-    pm = QPixmap(64, 64)
+    pm = QPixmap(128, 128)
     pm.fill(QColor("transparent"))
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setBrush(QColor("#1a5ce5"))
     painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(0, 0, 64, 64, 16, 16)
+    painter.drawRoundedRect(0, 0, 128, 128, 32, 32)
     painter.setPen(QColor("white"))
-    painter.setFont(QFont("Microsoft YaHei", 30, QFont.Bold))
+    painter.setFont(QFont("Microsoft YaHei", 56, QFont.Bold))
     painter.drawText(pm.rect(), Qt.AlignCenter, "B")
     painter.end()
     return QIcon(pm)
@@ -190,13 +195,13 @@ class LoginView(QWebEngineView):
 
     def __init__(self):
         super().__init__()
-        self.setZoomFactor(0.85)
+        self.setZoomFactor(1.2)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
             delta = event.angleDelta().y()
             factor = self.zoomFactor() + (0.1 if delta > 0 else -0.1)
-            self.setZoomFactor(max(0.4, min(2.5, factor)))
+            self.setZoomFactor(max(0.6, min(3.0, factor)))
             self.zoom_changed.emit(self.zoomFactor())
             event.accept()
             return
@@ -268,13 +273,21 @@ class PolishWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def _wrap_scroll(inner: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QScrollArea.NoFrame)
+    area.setWidget(inner)
+    return area
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("BuaaGetPPt · 回放PPT提取")
         self.setWindowIcon(_app_icon())
-        self.resize(1680, 980)
-        self.setMinimumSize(1360, 840)
+        self.resize(1440, 880)
+        self.setMinimumSize(1100, 700)
 
         self.cookies: dict[tuple, dict] = {}
         self.logged_in = False
@@ -294,12 +307,12 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(24, 18, 24, 14)
-        root.setSpacing(14)
+        root.setContentsMargins(36, 28, 36, 24)
+        root.setSpacing(24)
 
         header = QHBoxLayout()
         icon_label = QLabel()
-        icon_label.setPixmap(_app_icon().pixmap(44, 44))
+        icon_label.setPixmap(_app_icon().pixmap(100, 100))
         header.addWidget(icon_label)
         title_box = QVBoxLayout()
         title_box.addWidget(self._label("BuaaGetPPt", "appTitle"))
@@ -309,32 +322,31 @@ class MainWindow(QMainWindow):
         root.addLayout(header)
 
         body = QHBoxLayout()
-        body.setSpacing(18)
+        body.setSpacing(28)
         root.addLayout(body, stretch=1)
 
-        # 左卡：内嵌官网登录 + 授权（占比更大）
+        # 左卡：内嵌官网登录 + 授权
         left = QFrame()
         left.setObjectName("card")
+        left.setFixedWidth(660)
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(18, 14, 18, 14)
-        lv.setSpacing(10)
+        lv.setContentsMargins(26, 24, 26, 24)
+        lv.setSpacing(16)
 
         toolbar = QHBoxLayout()
         toolbar.addWidget(self._label("北航官方登录（内嵌官网）", "cardTitle"))
         toolbar.addStretch(1)
         zoom_out = QPushButton("－")
         zoom_out.setObjectName("zoomBtn")
-        zoom_out.setFixedWidth(38)
         zoom_out.clicked.connect(lambda: self.login_view.setZoomFactor(
-            max(0.4, self.login_view.zoomFactor() - 0.1)))
-        self.zoom_label = self._label("85%", "statusLabel")
-        self.zoom_label.setMinimumWidth(42)
+            max(0.6, self.login_view.zoomFactor() - 0.1)))
+        self.zoom_label = self._label("120%", "statusLabel")
+        self.zoom_label.setMinimumWidth(90)
         self.zoom_label.setAlignment(Qt.AlignCenter)
         zoom_in = QPushButton("＋")
         zoom_in.setObjectName("zoomBtn")
-        zoom_in.setFixedWidth(38)
         zoom_in.clicked.connect(lambda: self.login_view.setZoomFactor(
-            min(2.5, self.login_view.zoomFactor() + 0.1)))
+            min(3.0, self.login_view.zoomFactor() + 0.1)))
         refresh_btn = QPushButton("刷新")
         refresh_btn.setObjectName("ghost")
         refresh_btn.clicked.connect(lambda: self.login_view.load(QUrl(SSO_URL)))
@@ -346,8 +358,6 @@ class MainWindow(QMainWindow):
 
         self.login_view = LoginView()
         self.login_view.load(QUrl(SSO_URL))
-        self.login_view.zoom_changed.connect(
-            lambda z: self.zoom_label.setText(f"{int(z * 100)}%"))
         lv.addWidget(self.login_view, stretch=1)
 
         auth_row = QHBoxLayout()
@@ -358,23 +368,26 @@ class MainWindow(QMainWindow):
         self.login_badge = self._label("未登录", "badgeNo")
         auth_row.addWidget(self.login_badge)
         lv.addLayout(auth_row)
-        body.addWidget(left, stretch=3)
+        self.login_status = self._label("⏳ 请在上方官网页面登录北航账号", "statusLabel")
+        self.login_status.setWordWrap(True)
+        lv.addWidget(self.login_status)
+        body.addWidget(left)
 
-        # 右卡：标签页
+        # 右卡：标签页（内容可滚动，适配大字号）
         right = QFrame()
         right.setObjectName("card")
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(40)
+        shadow.setOffset(0, 12)
+        shadow.setColor(QColor(23, 43, 99, 38))
+        right.setGraphicsEffect(shadow)
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(16, 10, 16, 14)
+        rv.setContentsMargins(20, 18, 20, 20)
         self.tabs = QTabWidget()
         rv.addWidget(self.tabs, stretch=1)
         self._build_tab_pdf()
         self._build_tab_transcript()
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(36)
-        shadow.setOffset(0, 10)
-        shadow.setColor(QColor(23, 43, 99, 42))
-        right.setGraphicsEffect(shadow)
-        body.addWidget(right, stretch=2)
+        body.addWidget(right, stretch=1)
 
     @staticmethod
     def _label(text: str, role: str) -> QLabel:
@@ -385,15 +398,13 @@ class MainWindow(QMainWindow):
         return lab
 
     def _build_tab_pdf(self):
-        tab = QWidget()
-        v = QVBoxLayout(tab)
-        v.setContentsMargins(4, 10, 4, 4)
-        v.setSpacing(10)
+        inner = QWidget()
+        v = QVBoxLayout(inner)
+        v.setContentsMargins(10, 14, 10, 10)
+        v.setSpacing(18)
         v.addWidget(self._label("回放页地址（智学北航回放页链接，从浏览器地址栏整段复制）", "statusLabel"))
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText(
-            "https://classroom.msa.buaa.edu.cn/livingroom?course_id=...&sub_id=...&tenant_code=21"
-        )
+        self.url_input.setPlaceholderText("粘贴 livingroom 回放链接")
         v.addWidget(self.url_input)
 
         opts = QHBoxLayout()
@@ -407,11 +418,12 @@ class MainWindow(QMainWindow):
         v.addLayout(opts)
 
         self.start_btn = QPushButton("开始提取")
-        self.start_btn.setMinimumHeight(44)
+        self.start_btn.setMinimumHeight(96)
         self.start_btn.clicked.connect(self._start_extract)
         v.addWidget(self.start_btn)
 
         self.stage_label = self._label("", "statusLabel")
+        self.stage_label.setWordWrap(True)
         v.addWidget(self.stage_label)
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
@@ -419,11 +431,11 @@ class MainWindow(QMainWindow):
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(180)
+        self.log_view.setMinimumHeight(260)
         self.log_view.setVisible(False)
         v.addWidget(self.log_view)
 
-        v.addStretch(1)
+        v.addSpacing(10)
         self.result_label = self._label("", "resultOk")
         self.result_label.setWordWrap(True)
         self.result_label_err = self._label("", "resultErr")
@@ -433,65 +445,65 @@ class MainWindow(QMainWindow):
         v.addWidget(self.result_label_err)
         btns = QHBoxLayout()
         self.open_pdf_btn = QPushButton("打开 PDF")
-        self.open_pdf_btn.setObjectName("ghost")
         self.open_pdf_btn.setVisible(False)
         self.open_pdf_btn.clicked.connect(self._open_pdf)
         self.open_dir_btn = QPushButton("打开输出文件夹")
-        self.open_dir_btn.setObjectName("ghost")
         self.open_dir_btn.setVisible(False)
         self.open_dir_btn.clicked.connect(self._open_out_dir)
         btns.addWidget(self.open_pdf_btn)
         btns.addWidget(self.open_dir_btn)
         btns.addStretch(1)
         v.addLayout(btns)
+        v.addStretch(1)
 
-        self.tabs.addTab(tab, "📸  提取 PDF")
+        self.tabs.addTab(_wrap_scroll(inner), "📸  提取 PDF")
 
     def _build_tab_transcript(self):
-        tab = QWidget()
-        v = QVBoxLayout(tab)
-        v.setContentsMargins(4, 10, 4, 4)
-        v.setSpacing(10)
+        inner = QWidget()
+        v = QVBoxLayout(inner)
+        v.setContentsMargins(10, 14, 10, 10)
+        v.setSpacing(18)
         note = self._label(
             "语音转写整理分两步：\n\n"
-            "①  离线轻整理（本软件一键完成，无需联网）：合并重复发言、按讲解间隔自动分段、\n"
-            "     标注每段时间范围、补齐标点 —— 生成可快速浏览的 讲稿_本地整理.md；\n\n"
-            "②  深度润色与总结（ZCode lecture-summary 技能，LLM）：修正语音识别错误、\n"
-            "     按主题重排成顺畅讲稿、提炼核心要点与术语表 —— 需要更好效果时使用。",
+            "①  离线轻整理（本软件一键完成，无需联网）：\n"
+            "     合并重复发言、按讲解间隔自动分段、\n"
+            "     标注每段时间范围、补齐标点 —— 生成 讲稿_本地整理.md；\n\n"
+            "②  深度润色与总结（ZCode lecture-summary 技能，LLM）：\n"
+            "     修正语音识别错误、按主题重排成顺畅讲稿、\n"
+            "     提炼核心要点与术语表 —— 需要更好效果时使用。",
             "statusLabel",
         )
         note.setWordWrap(True)
         v.addWidget(note)
-        v.addSpacing(8)
+        v.addSpacing(14)
 
         v.addWidget(self._label("转写文件（提取输出目录里的 transcript.md）", "statusLabel"))
-        path_row = QHBoxLayout()
         self.transcript_path_edit = QLineEdit()
         self.transcript_path_edit.setReadOnly(True)
-        self.transcript_path_edit.setPlaceholderText("尚未选择——可点击右侧按钮定位最近一次提取的文件")
-        path_row.addWidget(self.transcript_path_edit, stretch=1)
+        self.transcript_path_edit.setPlaceholderText("尚未选择")
+        v.addWidget(self.transcript_path_edit)
+        path_row = QHBoxLayout()
         pick = QPushButton("浏览…")
-        pick.setObjectName("ghost")
         pick.clicked.connect(self._pick_transcript)
+        latest = QPushButton("定位最近一次提取的转写文件")
+        path_row.addWidget(self.transcript_path_edit, stretch=1)
         path_row.addWidget(pick)
+        path_row.addWidget(latest)
         v.addLayout(path_row)
+        pick.clicked.connect(self._pick_transcript)
+        latest.clicked.connect(self._pick_latest_transcript)
 
         self.polish_btn = QPushButton("离线整理排版")
-        self.polish_btn.setMinimumHeight(42)
+        self.polish_btn.setMinimumHeight(96)
         self.polish_btn.setEnabled(False)
         self.polish_btn.clicked.connect(self._start_polish)
         v.addWidget(self.polish_btn)
         self.polish_status = self._label("", "statusLabel")
         self.polish_status.setWordWrap(True)
         v.addWidget(self.polish_status)
-
-        latest = QPushButton("定位最近一次提取的转写文件")
-        latest.setObjectName("ghost")
-        latest.clicked.connect(self._pick_latest_transcript)
-        v.addWidget(latest)
         v.addStretch(1)
 
-        self.tabs.addTab(tab, "📝  转写整理")
+        self.tabs.addTab(_wrap_scroll(inner), "📝  转写整理")
 
     def _build_tray(self):
         self.tray = QSystemTrayIcon(_app_icon(), self)
@@ -786,7 +798,9 @@ def main():
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("BuaaGetPPt")
-    app.setFont(QFont("Microsoft YaHei UI", 10))
+    font = QFont("Microsoft YaHei UI")
+    font.setPixelSize(BASE_FONT_PX)
+    app.setFont(font)
     app.setStyleSheet(APP_QSS)
     app.setQuitOnLastWindowClosed(False)
 
