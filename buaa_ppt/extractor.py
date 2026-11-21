@@ -25,6 +25,7 @@ SSO_HOST_KEYWORD = "sso.buaa.edu.cn"
 SSO_LOGIN_URL = "https://sso.buaa.edu.cn/login"
 API_PATH = "/pptnote/v1/schedule/search-ppt"
 API_ORIGIN = "https://classroom.msa.buaa.edu.cn"
+VIDEO_URL_RE = re.compile(r"\.mp4(?:\?|$)", re.IGNORECASE)
 
 # 缩略图最小像素尺寸，用于过滤 logo、图标等无关小图（仅兜底扫描模式使用）
 MIN_THUMB_WIDTH = 120
@@ -237,7 +238,7 @@ class SlideExtractor:
     # ---- 接口模式 -------------------------------------------------------
 
     def _attach_api_listener(self, page) -> dict:
-        """在页面跳转前挂上响应监听，捕获页面自己发出的 search-ppt 请求。"""
+        """在页面跳转前挂上监听：捕获 search-ppt 请求与视频 MP4 地址。"""
         captured: dict = {}
 
         def on_response(resp):
@@ -248,7 +249,12 @@ class SlideExtractor:
                 except Exception:  # noqa: BLE001 - 响应体读取失败时允许下一次捕获
                     captured["url"] = None
 
+        def on_request(req):
+            if VIDEO_URL_RE.search(req.url):
+                self._video_url = req.url
+
         page.on("response", on_response)
+        page.on("request", on_request)
         return captured
 
     def _await_api_capture(self, captured: dict, wait_s: float):
@@ -521,6 +527,56 @@ class SlideExtractor:
         items = page.evaluate(VOICE_EXTRACT_JS)
         return items or []
 
+    def _offline_transcribe(
+        self, page, video_url: str, minutes: int | None, out_dir: Path
+    ) -> bool:
+        """抓取视频音频并用本地 Whisper 离线识别，成功后写 transcript.md。"""
+        import subprocess
+
+        import imageio_ffmpeg
+
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        cookie_str = "; ".join(f"{c['name']}={c['value']}" for c in self.cookies)
+        headers = (
+            f"Referer: {self._referer}\r\n"
+            f"Cookie: {cookie_str}\r\n"
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36\r\n"
+        )
+        wav = out_dir / "_asr_audio.wav"
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-headers", headers]
+        if minutes:
+            # 从片尾往前取指定分钟数
+            cmd += ["-sseof", f"-{minutes * 60}"]
+        cmd += ["-i", video_url]
+        if minutes:
+            cmd += ["-t", str(minutes * 60)]
+        cmd += ["-vn", "-ac", "1", "-ar", "16000", "-y", str(wav)]
+        self.log("正在抓取视频音频（可能需要几分钟）……")
+        subprocess.run(cmd, check=True)
+        if not wav.exists() or wav.stat().st_size < 10000:
+            raise RuntimeError("音频抓取失败或内容过短。")
+
+        from buaa_ppt.asr import transcribe_wav
+
+        self.log("正在本地离线语音识别（首次使用需下载模型，约 250MB）……")
+
+        def on_progress(pct: int):
+            self.log(f"离线语音识别进度 {pct}%")
+
+        rows = transcribe_wav(wav, total_seconds=None, progress=on_progress)
+        if not rows:
+            return False
+        items = [
+            {
+                "time": _format_seconds(int(start)),
+                "text": text,
+            }
+            for start, _end, text in rows
+        ]
+        self._write_transcript(out_dir / "transcript.md", items)
+        wav.unlink(missing_ok=True)
+        return True
+
     @staticmethod
     def _write_transcript(path: Path, items: list[dict]):
         lines = [
@@ -542,13 +598,18 @@ class SlideExtractor:
         login_timeout_s: int = 600,
         keep_duplicates: bool = False,
         on_progress: Callable[[int, int], None] | None = None,
+        asr_minutes: int | None = None,
     ) -> tuple[list[Slide], str, Path]:
         """提取全部幻灯片，返回 (页列表, 回放页标题, 最终输出目录)。
 
         out_dir 是提取过程的工作目录；结束后会整理为 output/<课程名>/<周次节次>。
+        asr_minutes：离线语音转写的分钟数（抓视频音频本地识别）；
+        None 表示不启用（仅尝试平台的语音识别数据）；0 表示转写整节课。
         """
         out_dir.mkdir(parents=True, exist_ok=True)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self._video_url: str | None = None
+        self._referer = url
 
         with sync_playwright() as p:
             ctx = self._launch(p)
@@ -596,7 +657,7 @@ class SlideExtractor:
                 slides = self._save_entries(
                     ctx, page, entries, out_dir, url, keep_duplicates, on_progress
                 )
-                # 语音识别转写（可选内容，失败不影响幻灯片）
+                # 语音识别转写：优先平台的识别数据；平台没有时按需启用本地离线识别
                 transcript: list[dict] = []
                 try:
                     transcript = self.extract_transcript(page)
@@ -604,9 +665,18 @@ class SlideExtractor:
                         self.log(f"提取到 {len(transcript)} 条语音转写。")
                         self._write_transcript(out_dir / "transcript.md", transcript)
                     else:
-                        self.log("该回放没有语音识别数据，跳过转写。")
+                        self.log("该回放没有平台语音识别数据。")
                 except Exception as exc:  # noqa: BLE001 - 转写失败不影响主流程
-                    self.log(f"语音转写提取失败（不影响幻灯片）：{exc}")
+                    self.log(f"平台语音转写提取失败：{exc}")
+                if asr_minutes is not None and not transcript and self._video_url:
+                    try:
+                        ok = self._offline_transcribe(
+                            page, self._video_url, asr_minutes, out_dir
+                        )
+                        if ok:
+                            self.log("离线语音识别完成，已生成 transcript.md。")
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"离线语音识别失败（不影响幻灯片）：{exc}")
                 title = (page.title() or "").strip()
                 final_dir = resolve_output_dir(out_dir, title)
                 return slides, title, final_dir

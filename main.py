@@ -28,6 +28,8 @@ def main() -> int:
     parser.add_argument("--keep-duplicates", action="store_true", help="不去除重复的幻灯片")
     parser.add_argument("--no-hd", action="store_true", help="关闭高清增强（默认开启：裁掉黑边并放大锐化）")
     parser.add_argument("--cookies", default=None, help="会话 Cookie JSON 文件（由桌面软件登录授权后生成 session_cookies.json）")
+    parser.add_argument("--asr-minutes", type=int, default=None,
+                        help="启用离线语音转写：只转写视频最后 N 分钟（0=整节课）；不指定则只用平台的语音识别数据")
     parser.add_argument("--headless", action="store_true", help="无头模式运行浏览器（首次登录时不要使用）")
     parser.add_argument("--login-timeout", type=int, default=600, help="等待登录的最长时间（秒）")
     args = parser.parse_args()
@@ -47,13 +49,14 @@ def main() -> int:
         cookies=cookies,
     )
     try:
-        slides, title, out_dir = extractor.extract(
-            url=args.url,
-            out_dir=out_dir,
-            login_timeout_s=args.login_timeout,
-            keep_duplicates=args.keep_duplicates,
-            on_progress=lambda done, total: print(f"\r下载进度 {done}/{total}", end=""),
-        )
+            slides, title, out_dir = extractor.extract(
+                url=args.url,
+                out_dir=out_dir,
+                login_timeout_s=args.login_timeout,
+                keep_duplicates=args.keep_duplicates,
+                on_progress=lambda done, total: print(f"\r下载进度 {done}/{total}", end=""),
+                asr_minutes=args.asr_minutes,
+            )
     except Exception as exc:  # noqa: BLE001 - CLI 层统一给出可读错误
         print(f"\n提取失败：{exc}")
         return 1

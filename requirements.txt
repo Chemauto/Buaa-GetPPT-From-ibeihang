@@ -3,3 +3,6 @@ PyQt5>=5.15
 PyQtWebEngine>=5.15
 img2pdf>=0.5
 Pillow>=10.0
+faster-whisper>=1.0
+imageio-ffmpeg>=0.5
+av<15

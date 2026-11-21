@@ -37,6 +37,7 @@ from PyQt5.QtWidgets import (
     QScrollArea,
     QSplitter,
     QSystemTrayIcon,
+    QComboBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -216,12 +217,13 @@ class ExtractWorker(QThread):
     finished_ok = pyqtSignal(str, str, str, int)  # 输出目录, PDF文件名, 标题, 字节数
     failed = pyqtSignal(str)
 
-    def __init__(self, url: str, hd: bool, dedupe: bool, cookies: list[dict]):
+    def __init__(self, url: str, hd: bool, dedupe: bool, cookies: list[dict], asr_minutes: int | None):
         super().__init__()
         self.url = url
         self.hd = hd
         self.dedupe = dedupe
         self.cookies = cookies
+        self.asr_minutes = asr_minutes
 
     def run(self):
         try:
@@ -248,6 +250,7 @@ class ExtractWorker(QThread):
                 login_timeout_s=900,
                 keep_duplicates=not self.dedupe,
                 on_progress=on_progress,
+                asr_minutes=self.asr_minutes,
             )
             if not slides:
                 raise RuntimeError("未提取到任何幻灯片，请检查链接与登录授权。")
@@ -347,6 +350,16 @@ class MainWindow(QMainWindow):
         toolbar = QHBoxLayout()
         toolbar.addWidget(self._label("智学北航（内嵌官网页面，Ctrl+滚轮缩放）", "cardTitle"))
         toolbar.addStretch(1)
+        home_btn = QPushButton("主页")
+        home_btn.setObjectName("ghost")
+        home_btn.clicked.connect(lambda: self.login_view.load(
+            QUrl("https://classroom.msa.buaa.edu.cn/")))
+        back_btn = QPushButton("←")
+        back_btn.setObjectName("zoomBtn")
+        back_btn.clicked.connect(lambda: self.login_view.back())
+        fwd_btn = QPushButton("→")
+        fwd_btn.setObjectName("zoomBtn")
+        fwd_btn.clicked.connect(lambda: self.login_view.forward())
         zoom_out = QPushButton("－")
         zoom_out.setObjectName("zoomBtn")
         zoom_out.clicked.connect(lambda: self.login_view.setZoomFactor(
@@ -449,6 +462,17 @@ class MainWindow(QMainWindow):
         opts.addWidget(self.dedupe_check)
         opts.addStretch(1)
         v.addLayout(opts)
+
+        asr_row = QHBoxLayout()
+        self.asr_check = QCheckBox("离线语音转写（平台无转写时自动用本地识别）")
+        self.asr_check.setChecked(True)
+        asr_row.addWidget(self.asr_check, stretch=1)
+        asr_row.addWidget(self._label("范围：", "statusLabel"))
+        self.asr_range = QComboBox()
+        self.asr_range.addItems(["最后 10 分钟", "最后 20 分钟", "最后 30 分钟", "整节课"])
+        self.asr_range.setCurrentIndex(2)
+        asr_row.addWidget(self.asr_range)
+        v.addLayout(asr_row)
 
         self.start_btn = QPushButton("开始提取")
         self.start_btn.setMinimumHeight(96)
@@ -670,8 +694,10 @@ class MainWindow(QMainWindow):
         self.result_label_err.setText("")
         self.open_pdf_btn.setVisible(False)
         self.open_dir_btn.setVisible(False)
+        asr_minutes = [10, 20, 30, 0][self.asr_range.currentIndex()]
         self.extract_worker = ExtractWorker(
-            url, self.hd_check.isChecked(), self.dedupe_check.isChecked(), cookies
+            url, self.hd_check.isChecked(), self.dedupe_check.isChecked(),
+            cookies, asr_minutes,
         )
         self.extract_worker.stage.connect(self.stage_label.setText)
         self.extract_worker.logline.connect(self._append_log)
