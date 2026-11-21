@@ -1,6 +1,7 @@
 .venv/
 .browser_profile/
 output/
+session_cookies.json
 __pycache__/
 *.pyc
 .idea/
