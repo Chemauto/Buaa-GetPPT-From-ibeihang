@@ -18,7 +18,10 @@ PARA_GAP_SECONDS = 45
 # 相邻条目时间相同或间隔极短时合并进同一条
 MERGE_GAP_SECONDS = 2
 
-TIME_LINE = re.compile(r"^- \[(\d{1,2}):(\d{2})(?::(\d{2}))?\]\s?(.*)$")
+TIME_LINE = re.compile(
+    r"^-\s*\[(\d{1,2}):(\d{2})(?::(\d{2}))?"
+    r"(?:\s*[–—-]\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?\]\s?(.*)$"
+)
 
 
 def _to_seconds(time: str) -> int:
@@ -41,11 +44,18 @@ def _parse(path: Path) -> list[tuple[int, str]]:
         m = TIME_LINE.match(line)
         if not m:
             continue
-        h = int(m.group(1))
-        minute = int(m.group(2))
-        second = int(m.group(3)) if m.group(3) else 0
+        if m.group(3) is not None:
+            # 三段格式 [时:分:秒]
+            h = int(m.group(1))
+            minute = int(m.group(2))
+            second = int(m.group(3))
+        else:
+            # 两段格式 [分:秒]
+            h = 0
+            minute = int(m.group(1))
+            second = int(m.group(2))
         sec = h * 3600 + minute * 60 + second
-        text = m.group(4).strip()
+        text = m.group(7).strip()
         if text:
             items.append((sec, text))
     return items
