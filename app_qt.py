@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt5.QtWebEngineWidgets import QWebEngineProfile, QWebEngineView
+from PyQt5.QtWebEngineWidgets import QWebEngineProfile, QWebEngineView, QWebEnginePage
 
 from buaa_ppt.extractor import SlideExtractor
 from buaa_ppt.pdfgen import build_pdf
@@ -190,6 +190,17 @@ def _app_icon() -> QIcon:
     return QIcon(pm)
 
 
+class EmbeddedPage(QWebEnginePage):
+    """内嵌官网的页面类：把"新窗口"请求改到当前页面内打开。
+
+    智学北航平台点击课程等元素时以新窗口方式打开，QWebEngineView 默认会
+    静默丢弃这类请求，导致"点击没反应"；这里返回自身让内容在本视图加载。
+    """
+
+    def createWindow(self, _type):
+        return self
+
+
 class LoginView(QWebEngineView):
     """支持 Ctrl+滚轮缩放的内嵌官网视图。"""
 
@@ -197,7 +208,8 @@ class LoginView(QWebEngineView):
 
     def __init__(self):
         super().__init__()
-        self.setZoomFactor(1.0)
+        self.setPage(EmbeddedPage(self))
+        self.setZoomFactor(1.2)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
@@ -214,16 +226,19 @@ class ExtractWorker(QThread):
     stage = pyqtSignal(str)
     logline = pyqtSignal(str)
     progress = pyqtSignal(int, int)
+    transcribing = pyqtSignal(int)
     finished_ok = pyqtSignal(str, str, str, int)  # 输出目录, PDF文件名, 标题, 字节数
     failed = pyqtSignal(str)
 
-    def __init__(self, url: str, hd: bool, dedupe: bool, cookies: list[dict], asr_minutes: int | None):
+    def __init__(self, url: str, hd: bool, dedupe: bool, cookies: list[dict],
+                 asr_minutes: int | None = None, asr_range=None):
         super().__init__()
         self.url = url
         self.hd = hd
         self.dedupe = dedupe
         self.cookies = cookies
         self.asr_minutes = asr_minutes
+        self.asr_range = asr_range
 
     def run(self):
         try:
@@ -243,6 +258,7 @@ class ExtractWorker(QThread):
                 headless=True,
                 cookies=self.cookies,
                 log=on_log,
+                on_asr_progress=lambda pct: self.transcribing.emit(pct),
             )
             slides, title, out_dir = extractor.extract(
                 url=self.url,
@@ -251,6 +267,7 @@ class ExtractWorker(QThread):
                 keep_duplicates=not self.dedupe,
                 on_progress=on_progress,
                 asr_minutes=self.asr_minutes,
+                asr_range=self.asr_range,
             )
             if not slides:
                 raise RuntimeError("未提取到任何幻灯片，请检查链接与登录授权。")
@@ -399,6 +416,11 @@ class MainWindow(QMainWindow):
         self.login_status = self._label("⏳ 打开回放链接后未登录会先跳转官方登录页，登录后自动回到回放页", "statusLabel")
         self.login_status.setWordWrap(True)
         lv.addWidget(self.login_status)
+
+        extract_cur = QPushButton("提取左侧当前页面")
+        extract_cur.setMinimumHeight(44)
+        extract_cur.clicked.connect(self._extract_current_page)
+        lv.addWidget(extract_cur)
         self.splitter.addWidget(left)
 
         # 右卡：标签页（内容可滚动，适配大字号）
@@ -456,11 +478,27 @@ class MainWindow(QMainWindow):
         self.asr_check.setChecked(True)
         asr_row.addWidget(self.asr_check, stretch=1)
         asr_row.addWidget(self._label("范围：", "statusLabel"))
-        self.asr_range = QComboBox()
-        self.asr_range.addItems(["最后 10 分钟", "最后 20 分钟", "最后 30 分钟", "整节课"])
-        self.asr_range.setCurrentIndex(2)
-        asr_row.addWidget(self.asr_range)
+        self.asr_mode = QComboBox()
+        self.asr_mode.addItems(["最后 30 分钟", "最后 10 分钟", "最后 20 分钟", "整节课", "自定义范围"])
+        self.asr_mode.setCurrentIndex(0)
+        asr_row.addWidget(self.asr_mode)
         v.addLayout(asr_row)
+
+        self.range_widget = QWidget()
+        range_row = QHBoxLayout(self.range_widget)
+        range_row.setContentsMargins(0, 0, 0, 0)
+        range_row.addWidget(self._label("起始", "statusLabel"))
+        self.asr_start = QLineEdit()
+        self.asr_start.setPlaceholderText("00:00:00 或 12:30")
+        range_row.addWidget(self.asr_start, stretch=1)
+        range_row.addWidget(self._label("结束（留空=到结尾）", "statusLabel"))
+        self.asr_end = QLineEdit()
+        self.asr_end.setPlaceholderText("留空=到视频结尾")
+        range_row.addWidget(self.asr_end, stretch=1)
+        self.range_widget.setVisible(False)
+        self.asr_mode.currentIndexChanged.connect(
+            lambda i: self.range_widget.setVisible(self.asr_mode.itemText(i).find("自定义") >= 0))
+        v.addWidget(self.range_widget)
 
         self.start_btn = QPushButton("开始提取")
         self.start_btn.setMinimumHeight(96)
@@ -640,6 +678,9 @@ class MainWindow(QMainWindow):
                 self.login_badge.style().polish(self.login_badge)
                 self.auth_check.setEnabled(True)
                 self.login_status.setText("✅ 检测到官网登录会话，勾选下方授权即可提取")
+            # 左侧进入回放页时，自动把链接同步到右侧输入框
+            if "livingroom" in u and "course_id=" in u:
+                self.url_input.setText(u)
             if self.auth_check.isChecked():
                 QTimer.singleShot(300, self._save_cookies)
 
@@ -682,17 +723,57 @@ class MainWindow(QMainWindow):
         self.result_label_err.setText("")
         self.open_pdf_btn.setVisible(False)
         self.open_dir_btn.setVisible(False)
-        asr_minutes = [10, 20, 30, 0][self.asr_range.currentIndex()]
+        mode = self.asr_mode.currentText()
+        asr_minutes, asr_range = None, None
+        if self.asr_check.isChecked():
+            if mode == "自定义范围":
+                def parse_time(s):
+                    s = s.strip()
+                    if not s:
+                        return None
+                    parts = [int(x) for x in s.split(":")]
+                    while len(parts) < 3:
+                        parts.insert(0, 0)
+                    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+                try:
+                    start = parse_time(self.asr_start.text())
+                except ValueError:
+                    QMessageBox.information(self, "提示", "起始时间格式应为 时:分:秒 或 分:秒")
+                    return
+                if start is None:
+                    QMessageBox.information(self, "提示", "请填写自定义范围的起始时间")
+                    return
+                end_text = self.asr_end.text().strip()
+                try:
+                    end = parse_time(end_text) if end_text else None
+                except ValueError:
+                    QMessageBox.information(self, "提示", "结束时间格式应为 时:分:秒 或 分:秒")
+                    return
+                if end is not None and end <= start:
+                    QMessageBox.information(self, "提示", "结束时间需要晚于起始时间")
+                    return
+                asr_range = (start, end)
+            elif mode == "整节课":
+                asr_minutes = 0
+            else:
+                # "最后 N 分钟"
+                import re as _re
+                mnum = _re.search(r"(\d+)", mode)
+                asr_minutes = int(mnum.group(1)) if mnum else 30
         self.extract_worker = ExtractWorker(
             url, self.hd_check.isChecked(), self.dedupe_check.isChecked(),
-            cookies, asr_minutes,
+            cookies, asr_minutes, asr_range,
         )
         self.extract_worker.stage.connect(self.stage_label.setText)
         self.extract_worker.logline.connect(self._append_log)
         self.extract_worker.progress.connect(self._on_progress)
+        self.extract_worker.transcribing.connect(self._on_transcribing)
         self.extract_worker.finished_ok.connect(self._on_extract_ok)
         self.extract_worker.failed.connect(self._on_extract_failed)
         self.extract_worker.start()
+
+    def _on_transcribing(self, pct: int):
+        self.stage_label.setText(f"正在语音识别 {pct}%……")
 
     def _append_log(self, msg: str):
         self.log_view.appendPlainText(msg)
@@ -767,6 +848,20 @@ class MainWindow(QMainWindow):
         """登录并授权完成后，把内嵌页面切到空白以释放回放页的视频/渲染负载。"""
         self.login_view.load(QUrl("about:blank"))
         self.login_status.setText("登录会话已保存，页面资源已释放；提取全程后台执行，不受页面负载影响")
+
+    def _extract_current_page(self):
+        """直接提取左侧内嵌页面当前打开的回放页。"""
+        url = self.login_view.url().toString()
+        if "livingroom" not in url or "course_id=" not in url:
+            QMessageBox.information(
+                self,
+                "提示",
+                "当前页面不是回放页。\n请先在左侧进入课程的回放（视频播放页），再点击本按钮。",
+            )
+            return
+        self.url_input.setText(url)
+        self.tabs.setCurrentIndex(0)
+        self._start_extract()
 
     # ---- 转写整理 --------------------------------------------------------
 

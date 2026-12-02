@@ -30,6 +30,8 @@ def main() -> int:
     parser.add_argument("--cookies", default=None, help="会话 Cookie JSON 文件（由桌面软件登录授权后生成 session_cookies.json）")
     parser.add_argument("--asr-minutes", type=int, default=None,
                         help="启用离线语音转写：只转写视频最后 N 分钟（0=整节课）；不指定则只用平台的语音识别数据")
+    parser.add_argument("--asr-start", default=None, help="自定义转写起始时间（时:分:秒 或 分:秒），优先于 --asr-minutes")
+    parser.add_argument("--asr-end", default=None, help="自定义转写结束时间（留空=到视频结尾）")
     parser.add_argument("--headless", action="store_true", help="无头模式运行浏览器（首次登录时不要使用）")
     parser.add_argument("--login-timeout", type=int, default=600, help="等待登录的最长时间（秒）")
     args = parser.parse_args()
@@ -42,6 +44,21 @@ def main() -> int:
         import json
 
         cookies = json.loads(Path(args.cookies).read_text(encoding="utf-8"))
+
+    asr_range = None
+    if args.asr_start:
+        def _parse_time(s: str) -> int:
+            parts = [int(x) for x in s.strip().split(":")]
+            while len(parts) < 3:
+                parts.insert(0, 0)
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        try:
+            start = _parse_time(args.asr_start)
+            end = _parse_time(args.asr_end) if args.asr_end else None
+        except ValueError:
+            print("时间格式错误：应为 时:分:秒 或 分:秒")
+            return 1
+        asr_range = (start, end)
 
     extractor = SlideExtractor(
         profile_dir=PROJECT_DIR / ".browser_profile",
@@ -56,6 +73,7 @@ def main() -> int:
                 keep_duplicates=args.keep_duplicates,
                 on_progress=lambda done, total: print(f"\r下载进度 {done}/{total}", end=""),
                 asr_minutes=args.asr_minutes,
+                asr_range=asr_range,
             )
     except Exception as exc:  # noqa: BLE001 - CLI 层统一给出可读错误
         print(f"\n提取失败：{exc}")

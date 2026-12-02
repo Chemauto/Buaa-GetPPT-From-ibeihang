@@ -133,11 +133,13 @@ class SlideExtractor:
         headless: bool = False,
         cookies: list[dict] | None = None,
         log: Callable[[str], None] = print,
+        on_asr_progress: Callable[[int], None] | None = None,
     ):
         self.profile_dir = profile_dir
         self.headless = headless
         self.cookies = cookies or []
         self.log = log
+        self.on_asr_progress = on_asr_progress
 
     # ---- 浏览器生命周期 -------------------------------------------------
 
@@ -528,9 +530,13 @@ class SlideExtractor:
         return items or []
 
     def _offline_transcribe(
-        self, page, video_url: str, minutes: int | None, out_dir: Path
+        self, video_url: str, minutes: int | None, asr_range, out_dir: Path
     ) -> bool:
-        """抓取视频音频并用本地 Whisper 离线识别，成功后写 transcript.md。"""
+        """抓取视频音频（可指定时间段）并本地识别，成功后写 transcript.md。
+
+        minutes：从片尾往前取 N 分钟；asr_range：(起始秒, 结束秒或 None) 自定义区间，
+        两者都不给时转写整节课。转写时间戳会映射回原视频位置。
+        """
         import subprocess
 
         import imageio_ffmpeg
@@ -542,14 +548,31 @@ class SlideExtractor:
             f"Cookie: {cookie_str}\r\n"
             "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36\r\n"
         )
+
+        duration = self._probe_duration(ffmpeg, video_url, headers)
+        if duration:
+            self.log(f"视频时长 {_format_seconds(duration)}。")
+
+        clip_start = 0
+        clip_len = None
         wav = out_dir / "_asr_audio.wav"
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-headers", headers]
-        if minutes:
-            # 从片尾往前取指定分钟数
+        if asr_range:
+            start, end = asr_range
+            clip_start = start
+            clip_len = (end - start) if end else None
+            cmd += ["-ss", str(start)]
+            cmd += ["-i", video_url]
+            if clip_len:
+                cmd += ["-t", str(clip_len)]
+        elif minutes:
+            clip_start = max(0, (duration or 0) - minutes * 60) if duration else 0
+            clip_len = minutes * 60
             cmd += ["-sseof", f"-{minutes * 60}"]
-        cmd += ["-i", video_url]
-        if minutes:
+            cmd += ["-i", video_url]
             cmd += ["-t", str(minutes * 60)]
+        else:
+            cmd += ["-i", video_url]
         cmd += ["-vn", "-ac", "1", "-ar", "16000", "-y", str(wav)]
         self.log("正在抓取视频音频（可能需要几分钟）……")
         subprocess.run(cmd, check=True)
@@ -561,14 +584,16 @@ class SlideExtractor:
         self.log("正在本地离线语音识别（首次使用需下载模型，约 250MB）……")
 
         def on_progress(pct: int):
+            if self.on_asr_progress:
+                self.on_asr_progress(pct)
             self.log(f"离线语音识别进度 {pct}%")
 
-        rows = transcribe_wav(wav, total_seconds=None, progress=on_progress)
+        rows = transcribe_wav(wav, total_seconds=clip_len, progress=on_progress)
         if not rows:
             return False
         items = [
             {
-                "time": _format_seconds(int(start)),
+                "time": _format_seconds(int(clip_start + start)),
                 "text": text,
             }
             for start, _end, text in rows
@@ -576,6 +601,21 @@ class SlideExtractor:
         self._write_transcript(out_dir / "transcript.md", items)
         wav.unlink(missing_ok=True)
         return True
+
+    @staticmethod
+    def _probe_duration(ffmpeg, url: str, headers: str) -> int | None:
+        """读取视频总时长（秒），失败返回 None。"""
+        import re as _re
+        import subprocess
+
+        probe = subprocess.run(
+            [ffmpeg, "-hide_banner", "-headers", headers, "-i", url],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        m = _re.search(r"Duration:\s*(\d+):(\d{2}):(\d{2})\.(\d+)", probe.stderr)
+        if not m:
+            return None
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
 
     @staticmethod
     def _write_transcript(path: Path, items: list[dict]):
@@ -599,12 +639,14 @@ class SlideExtractor:
         keep_duplicates: bool = False,
         on_progress: Callable[[int, int], None] | None = None,
         asr_minutes: int | None = None,
+        asr_range=None,
     ) -> tuple[list[Slide], str, Path]:
         """提取全部幻灯片，返回 (页列表, 回放页标题, 最终输出目录)。
 
         out_dir 是提取过程的工作目录；结束后会整理为 output/<课程名>/<周次节次>。
         asr_minutes：离线语音转写的分钟数（抓视频音频本地识别）；
         None 表示不启用（仅尝试平台的语音识别数据）；0 表示转写整节课。
+        asr_range：(起始秒, 结束秒或 None) 自定义转写区间，优先于 asr_minutes。
         """
         out_dir.mkdir(parents=True, exist_ok=True)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -668,10 +710,10 @@ class SlideExtractor:
                         self.log("该回放没有平台语音识别数据。")
                 except Exception as exc:  # noqa: BLE001 - 转写失败不影响主流程
                     self.log(f"平台语音转写提取失败：{exc}")
-                if asr_minutes is not None and not transcript and self._video_url:
+                if (asr_minutes is not None or asr_range is not None) and not transcript and self._video_url:
                     try:
                         ok = self._offline_transcribe(
-                            page, self._video_url, asr_minutes, out_dir
+                            self._video_url, asr_minutes, asr_range, out_dir
                         )
                         if ok:
                             self.log("离线语音识别完成，已生成 transcript.md。")
