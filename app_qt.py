@@ -418,22 +418,10 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([1060, 320])
-
-        # 右卡：标签页（内容可滚动，适配大字号）
-        right = QFrame()
-        right.setObjectName("card")
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(40)
-        shadow.setOffset(0, 12)
-        shadow.setColor(QColor(23, 43, 99, 38))
-        right.setGraphicsEffect(shadow)
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(20, 18, 20, 20)
-        self.tabs = QTabWidget()
-        rv.addWidget(self.tabs, stretch=1)
-        self._build_tab_pdf()
-        self._build_tab_transcript()
+        left.setMinimumWidth(700)
+        left.setMaximumWidth(1000)
+        right.setMinimumWidth(430)
+        self.splitter.setSizes([920, 448])
 
     @staticmethod
     def _label(text: str, role: str) -> QLabel:
@@ -905,6 +893,8 @@ def main():
     win = MainWindow()
     win._connect_login()
     win.showMaximized()
+    # 窗口布局稳定后再设置分栏比例，避免被尺寸提示重新分配
+    QTimer.singleShot(200, lambda: win.splitter.setSizes([920, 448]))
 
     sys.exit(app.exec_())
 
