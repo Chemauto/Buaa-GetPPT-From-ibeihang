@@ -37,25 +37,26 @@ bash install.sh
 
 ## 🚀 使用
 
-### 🖥️ 网页界面（推荐）
+### 🖥️ 桌面界面（推荐）
 
 ```bash
-.venv/Scripts/python webui.py      # Windows
-.venv/bin/python webui.py          # macOS / Linux
+.venv\Scripts\python app_qt.py      # Windows
+.venv/bin/python app_qt.py          # macOS / Linux
 ```
 
-运行后自动打开浏览器页面（http://127.0.0.1:8765）：
+启动后是一个桌面窗口，**左侧为内嵌的北航官方登录页**：
 
-1. 📋 粘贴回放页链接（地址栏整段复制）
-2. ▶️ 点击「开始提取」，实时查看进度
-3. ✅ 完成后直接「查看 PDF」或「打开文件夹」
+1. 🔐 在左侧官网页面登录北航账号（支持密码和扫码），登录后勾选下方「授权本软件使用登录会话进行提取」；
+2. 📋 在右侧「📸 提取 PDF」标签粘贴回放页链接（地址栏整段复制），点击「开始提取」，实时查看进度；
+3. ✅ 完成后直接「打开 PDF」或「打开输出文件夹」；
+4. 📝 在「转写整理」标签可对语音转写做离线排版。
 
-> 💡 需要登录时会自动弹出浏览器窗口，完成一次登录后长期有效；扫码登录通常最快。
+> 💡 登录会话偶尔过期时，回到左侧官网页面重新登录即可；也可以直接复制回放链接，软件会自动开始提取。左栏可正常浏览和播放智学北航平台页面（视频需点击播放按钮）。
 
 ### ⌨️ 命令行
 
 ```bash
-.venv/Scripts/python main.py "https://classroom.msa.buaa.edu.cn/livingroom?course_id=xxxx&sub_id=xxxx&tenant_code=21"
+.venv\Scripts\python main.py "https://classroom.msa.buaa.edu.cn/livingroom?course_id=xxxx&sub_id=xxxx&tenant_code=21"
 ```
 
 | 参数 | 说明 |
@@ -110,10 +111,12 @@ output/
 ## 🔨 自行打包（可选）
 
 ```bash
-# 1) 构建程序本体（dist/BuaaGetPPt.exe）
+# 1) 构建程序本体（dist/BuaaGetPPt.exe，桌面窗口版）
 pip install pyinstaller
-pyinstaller --onefile --name BuaaGetPPt --collect-all playwright \
-  --add-data "buaa_ppt/webapp.html;buaa_ppt" webui.py
+pyinstaller --onefile --windowed --name BuaaGetPPt \
+  --collect-all playwright --collect-all pystray \
+  --collect-all faster_whisper --collect-all ctranslate2 \
+  --collect-all tokenizers --collect-all imageio_ffmpeg app_qt.py
 
 # 2) 编译安装包（需安装 Inno Setup，https://jrsoftware.org/isdl.php）
 ISCC.exe installer/BuaaGetPPt.iss
